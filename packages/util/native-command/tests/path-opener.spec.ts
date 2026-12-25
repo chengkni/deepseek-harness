@@ -70,6 +70,95 @@ describe('native path opener', () => {
     expect(run).toHaveBeenCalledOnce()
   })
 
+  it('falls back to the Linux desktop association when Explorer is unavailable in WSL', async () => {
+    const requestSignal = signal()
+    const run = vi.fn<PathOpenerRunner>(async (command) => {
+      if (command === 'wslpath') return { stdout: '\\\\wsl.localhost\\Ubuntu\\home\\test\\settings.yaml\n', stderr: '' }
+      if (command === 'explorer.exe') {
+        throw Object.assign(new Error('spawn explorer.exe ENOENT'), { code: 'ENOENT' })
+      }
+      return { stdout: '', stderr: '' }
+    })
+    await openNativeTextFile('/home/test/settings.yaml', requestSignal, {
+      platform: 'linux', osRelease: '6.8.0-generic',
+      env: { WSL_DISTRO_NAME: 'Ubuntu', DISPLAY: ':0' }, run,
+    })
+    expect(run.mock.calls).toEqual([
+      ['wslpath', ['-w', '/home/test/settings.yaml'], requestSignal, 'hidden'],
+      ['explorer.exe', ['file://wsl.localhost/Ubuntu/home/test/settings.yaml'], requestSignal, 'visible'],
+      ['gio', ['open', '/home/test/settings.yaml'], requestSignal, 'hidden'],
+    ])
+  })
+
+  it('does not fall back without a display server when Explorer is unavailable in WSL', async () => {
+    const run = vi.fn<PathOpenerRunner>(async (command) => {
+      if (command === 'wslpath') return { stdout: '\\\\wsl.localhost\\Ubuntu\\home\\test\\settings.yaml\n', stderr: '' }
+      throw Object.assign(new Error('spawn explorer.exe ENOENT'), { code: 'ENOENT' })
+    })
+    await expect(openNativeTextFile('/home/test/settings.yaml', signal(), {
+      platform: 'linux', osRelease: '6.8.0-generic',
+      env: { WSL_DISTRO_NAME: 'Ubuntu' }, run,
+    })).rejects.toThrow('ENOENT')
+  })
+
+  it('falls back when WSL interoperation is disabled', async () => {
+    const requestSignal = signal()
+    const run = vi.fn<PathOpenerRunner>(async (command) => {
+      if (command === 'wslpath') return { stdout: '\\\\wsl.localhost\\Ubuntu\\home\\test\\settings.yaml\n', stderr: '' }
+      if (command === 'explorer.exe') {
+        throw Object.assign(new Error('spawn explorer.exe ENOEXEC'), { code: 'ENOEXEC' })
+      }
+      return { stdout: '', stderr: '' }
+    })
+    await openNativeTextFile('/home/test/settings.yaml', requestSignal, {
+      platform: 'linux', osRelease: '6.8.0-generic',
+      env: { WSL_DISTRO_NAME: 'Ubuntu', DISPLAY: ':0' }, run,
+    })
+    expect(run.mock.calls).toEqual([
+      ['wslpath', ['-w', '/home/test/settings.yaml'], requestSignal, 'hidden'],
+      ['explorer.exe', ['file://wsl.localhost/Ubuntu/home/test/settings.yaml'], requestSignal, 'visible'],
+      ['gio', ['open', '/home/test/settings.yaml'], requestSignal, 'hidden'],
+    ])
+  })
+
+  it('does not fall back on a non-ENOENT Explorer failure in WSL', async () => {
+    const run = vi.fn<PathOpenerRunner>(async (command) => {
+      if (command === 'wslpath') return { stdout: '\\\\wsl.localhost\\Ubuntu\\home\\test\\settings.yaml\n', stderr: '' }
+      throw Object.assign(new Error('explorer failed'), { code: 2 })
+    })
+    await expect(openNativeTextFile('/home/test/settings.yaml', signal(), {
+      platform: 'linux', osRelease: '6.8.0-generic',
+      env: { WSL_DISTRO_NAME: 'Ubuntu', DISPLAY: ':0' }, run,
+    })).rejects.toThrow('explorer failed')
+  })
+
+  it('does not fall back after the request aborts during the Explorer call', async () => {
+    const abort = new AbortController()
+    const run = vi.fn<PathOpenerRunner>(async (command) => {
+      if (command === 'wslpath') return { stdout: '\\\\wsl.localhost\\Ubuntu\\home\\test\\settings.yaml\n', stderr: '' }
+      abort.abort(new Error('closed'))
+      throw Object.assign(new Error('spawn explorer.exe ENOENT'), { code: 'ENOENT' })
+    })
+    await expect(openNativeTextFile('/home/test/settings.yaml', abort.signal, {
+      platform: 'linux', osRelease: '6.8.0-generic',
+      env: { WSL_DISTRO_NAME: 'Ubuntu', DISPLAY: ':0' }, run,
+    })).rejects.toThrow('closed')
+  })
+
+  it('propagates a fallback opener failure in WSL', async () => {
+    const run = vi.fn<PathOpenerRunner>(async (command) => {
+      if (command === 'wslpath') return { stdout: '\\\\wsl.localhost\\Ubuntu\\home\\test\\settings.yaml\n', stderr: '' }
+      if (command === 'explorer.exe') {
+        throw Object.assign(new Error('spawn explorer.exe ENOENT'), { code: 'ENOENT' })
+      }
+      throw Object.assign(new Error('gio not found'), { code: 'ENOENT' })
+    })
+    await expect(openNativeTextFile('/home/test/settings.yaml', signal(), {
+      platform: 'linux', osRelease: '6.8.0-generic',
+      env: { WSL_DISTRO_NAME: 'Ubuntu', DISPLAY: ':0' }, run,
+    })).rejects.toThrow('gio not found')
+  })
+
   it('does not invoke Windows when the request aborts during WSL path translation', async () => {
     const abort = new AbortController()
     const run = vi.fn<PathOpenerRunner>(async () => {

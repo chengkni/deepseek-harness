@@ -131,13 +131,33 @@ async function openWindowsPath(path: string, signal: AbortSignal, run: PathOpene
   await runExplorer([explorerTarget(path)], signal, run)
 }
 
-/** Translate a WSL path before handing it to the Windows desktop. */
-async function openWslPath(path: string, signal: AbortSignal, run: PathOpenerRunner): Promise<void> {
+/**
+ * Translate a WSL path before handing it to the Windows desktop. When the
+ * Windows opener is not available (for example `appendWindowsPath = false`
+ * or interop disabled) and this distribution has a desktop display, use the
+ * Linux desktop association instead.
+ */
+async function openWslPath(
+  path: string, signal: AbortSignal, run: PathOpenerRunner, env: NodeJS.ProcessEnv,
+): Promise<void> {
   const translated = await run('wslpath', ['-w', path], signal, 'hidden')
   signal.throwIfAborted()
   const windowsPath = translated.stdout.replace(/[\r\n]+$/, '')
   if (windowsPath === '') throw new Error('wslpath returned no Windows path')
-  await openWindowsPath(windowsPath, signal, run)
+  try {
+    await openWindowsPath(windowsPath, signal, run)
+  } catch (error) {
+    signal.throwIfAborted()
+    // ENOENT is a distribution without Explorer on PATH; ENOEXEC is a
+    // distribution whose Windows interoperation is disabled. Both mean the
+    // Windows desktop is unreachable, not that Explorer rejected the target.
+    if (!(error instanceof Error) || !('code' in error)
+      || (error.code !== 'ENOENT' && error.code !== 'ENOEXEC')) throw error
+    if (!present(env.DISPLAY) && !present(env.WAYLAND_DISPLAY)) throw error
+    // GIO activates the handler over D-Bus, so the editor does not inherit
+    // the captured stdio pipes and the call settles.
+    await run('gio', ['open', path], signal, 'hidden')
+  }
 }
 
 /** Dispatch one shell-free platform command for the requested open intent. */
@@ -167,7 +187,7 @@ async function openNativePathWithIntent(
 
   if (platform === 'linux') {
     if (wsl) {
-      await openWslPath(path, signal, run)
+      await openWslPath(path, signal, run, env)
       return
     }
     await run('xdg-open', [path], signal, 'hidden')
